@@ -164,7 +164,7 @@ context-size switch (96, 128, … tokens), where Apple's runtime discards the ro
 plain decoding (40 of 40, on Metal and on the CPU). It is not faster. About 11% of chain-drafted tokens are accepted,
 and a verify batch costs several single decodes in llama.cpp, whereas Apple's Neural Engine runs fixed 8-token
 programs at roughly the cost of one token. Measured back to back, speculation was 2.1× slower on Metal and 3.5×
-slower on the CPU. `tools/eval/speculative.py` reproduces both measurements.
+slower on the CPU.
 
 ## Image encoder
 
@@ -305,18 +305,16 @@ projector agrees at 0.98–0.99 from the image files. Two properties of the Neur
 ### Method
 
 The reference is Apple's own model, queried through the public FoundationModels API at temperature 0
-(`tools/afm.swift`) with the same instructions. Two measures are reported:
+with the same instructions. Two measures are reported:
 
 - **Teacher-forced agreement.** Apple's answer is fed to the GGUF token by token; at each position, the GGUF's most
   likely next token is compared with the token Apple produced.
 - **Identical answers.** The GGUF's free-running greedy answer is compared with Apple's character for character. A
   single differing early token changes the rest of an answer, so this measure is dominated by the first few tokens.
 
-Three prompt sets are used, all in [`tools/eval`](tools/eval): a first development set (40 prompts), a development
+Three prompt sets are used: a first development set (40 prompts), a development
 extension (190 prompts), and a held-out set (100 prompts) written after the implementation was final and evaluated
 once. Confidence intervals resample prompts, not tokens, because tokens of one answer are correlated.
-
-[`tools/eval`](tools/eval) reproduces all figures in this section.
 
 ### Held-out result
 
@@ -364,8 +362,7 @@ The last two rows show the effect of two layer-0 errors that an earlier state of
 
 ### Extended test (230 prompts, 6,572 answer tokens)
 
-The 40-prompt set varies by about ±0.4% from noise, so every candidate was re-run with 190 additional prompts
-(`tools/eval/prompts_extended.txt`). "Fixed / broken" counts tokens that become right or wrong relative to the
+The 40-prompt set varies by about ±0.4% from noise, so every candidate was re-run with 190 additional prompts. "Fixed / broken" counts tokens that become right or wrong relative to the
 reference row.
 
 | Variant | Agreement | Fixed / broken |
@@ -427,12 +424,9 @@ GGUFs written by earlier versions of the converter remain compatible; nothing ne
 |---|---|
 | `afm2gguf/afm2gguf.py` | Standalone converter (NumPy and gguf-py) that reads only the local assets. Writes the base model, the feature adapters, the draft model (`--draft`), the image encoder (`--vision`), and the 300M base model, its image encoder and its adapters (`--pico`, `--pico-vision`, `--pico-adapter`) |
 | `llama.cpp-patch/` | The llama.cpp side of the project as a single patch against upstream (base commit in `BASE_COMMIT`): the `afm` architecture (graph, KV sharing, Apple's expert schedule, exact speculative verify batches, int8 KV emulation, Metal kernels), the `afm-draft` architecture, the `afm` image projector for `mtmd`, and the `llama-afm-logits` evaluation tool |
-| `tools/eval/` | Reproduces the fidelity figures: collects Apple's answers, then runs the teacher-forced and free-running comparisons; `speculative.py` checks speculative decoding with the draft |
-| `tools/afm.swift` | Command-line interface and OpenAI-style server over Apple's live model (the fidelity reference) |
-| `tools/template_probe.swift` | Checks the prompt template against Apple's `tokenCount` |
 | `tools/afm300m_classify.py` | Runs a 300M task adapter, such as the safety guard, with Apple's instruction from its metadata |
 | `.github/workflows/build.yml` | Builds the Windows, Linux and macOS binaries from upstream llama.cpp and the patch |
-| `paper/` | The technical report (LaTeX source, figures, PDF) |
+| `paper/afm_teardown.pdf` | The technical report |
 | `disclosure/` | Correspondence with Apple about this work |
 
 Research notes and scripts from the earlier exploratory phase remain in the git history; commit `e9a59b2` is the

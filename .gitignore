@@ -30,3 +30,13 @@ __pycache__/
 *.fls
 *.toc
 *.synctex.gz
+
+# kept locally, not published: evaluation and test tooling, paper sources, internal drafts
+tools/eval/
+tools/afm.swift
+tools/template_probe.swift
+paper/figs/
+paper/*.tex
+disclosure/FORUMS_POST.md
+disclosure/DRIVE_FOLDER_MANIFEST.md
+disclosure/build_drive_folder.sh
