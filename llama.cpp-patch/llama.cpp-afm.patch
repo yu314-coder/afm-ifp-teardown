@@ -234,10 +234,10 @@ index 1501e392c..d87cb22a7 100644
      template<typename T>
      bool llama_model_loader::get_key(const std::string & key, T & result, bool required) {
 diff --git a/src/llama-model.cpp b/src/llama-model.cpp
-index 72490a89b..fa40b1fc0 100644
+index 72490a89b..598051177 100644
 --- a/src/llama-model.cpp
 +++ b/src/llama-model.cpp
-@@ -1097,6 +1097,34 @@ void llama_model::load_hparams(llama_model_loader & ml) {
+@@ -1097,6 +1097,38 @@ void llama_model::load_hparams(llama_model_loader & ml) {
                  // Set non-causal attention for diffusion models
                  hparams.causal_attn = false;
              } break;
@@ -266,13 +266,17 @@ index 72490a89b..fa40b1fc0 100644
 +            {
 +                // Apple's speculative-decoding draft model (v11-ifp-9m): pre-norm, q/k RMSNorm AFTER RoPE, tied int4 readout
 +                ml.get_key(LLM_KV_ATTENTION_LAYERNORM_RMS_EPS, hparams.f_norm_rms_eps);
++                // the dense 3B (v7-3b): later layers read the K/V of the last layer that owns them
++                uint32_t kv_first = hparams.n_layer;
++                ml.get_key(LLM_KV_KV_REUSE_FIRST_LAYER, kv_first, false);
++                hparams.n_layer_kv_from_start = kv_first;
 +                hparams.f_attention_scale = 1.0f / std::sqrt(float(hparams.n_embd_head_k));
 +                type = LLM_TYPE_UNKNOWN;
 +            } break;
          case LLM_ARCH_QWEN2MOE:
              {
                  ml.get_key(LLM_KV_EXPERT_FEED_FORWARD_LENGTH,        hparams.n_ff_exp, false);
-@@ -2724,6 +2752,12 @@ bool llama_model::load_tensors(llama_model_loader & ml) {
+@@ -2724,6 +2756,12 @@ bool llama_model::load_tensors(llama_model_loader & ml) {
                  }
              }
  
@@ -285,7 +289,7 @@ index 72490a89b..fa40b1fc0 100644
              if (!buft) {
                  buft = select_weight_buft(hparams, t_meta, op, *buft_list);
                  if (!buft) {
-@@ -3601,6 +3635,81 @@ bool llama_model::load_tensors(llama_model_loader & ml) {
+@@ -3601,6 +3639,82 @@ bool llama_model::load_tensors(llama_model_loader & ml) {
                          layer.ffn_up   = create_tensor(tn(LLM_TENSOR_FFN_UP,   "weight", i), {n_embd,   n_ff}, 0);
                      }
                  } break;
@@ -351,13 +355,14 @@ index 72490a89b..fa40b1fc0 100644
 +                    output_b       = create_tensor(tn(LLM_TENSOR_OUTPUT,           "bias"),   {n_vocab}, TENSOR_NOT_REQUIRED);
 +                    for (int i = 0; i < n_layer; ++i) {
 +                        auto & layer = layers[i];
++                        const int reuse = hparams.has_kv(i) ? 0 : TENSOR_NOT_REQUIRED;
 +                        layer.attn_norm   = create_tensor(tn(LLM_TENSOR_ATTN_NORM,   "weight", i), {n_embd}, 0);
 +                        layer.wq          = create_tensor(tn(LLM_TENSOR_ATTN_Q,      "weight", i), {n_embd, n_embd_head_k * n_head}, 0);
-+                        layer.wk          = create_tensor(tn(LLM_TENSOR_ATTN_K,      "weight", i), {n_embd, n_embd_k_gqa}, 0);
-+                        layer.wv          = create_tensor(tn(LLM_TENSOR_ATTN_V,      "weight", i), {n_embd, n_embd_v_gqa}, 0);
++                        layer.wk          = create_tensor(tn(LLM_TENSOR_ATTN_K,      "weight", i), {n_embd, n_embd_k_gqa}, reuse);
++                        layer.wv          = create_tensor(tn(LLM_TENSOR_ATTN_V,      "weight", i), {n_embd, n_embd_v_gqa}, reuse);
 +                        layer.wo          = create_tensor(tn(LLM_TENSOR_ATTN_OUT,    "weight", i), {n_embd_head_k * n_head, n_embd}, 0);
 +                        layer.attn_q_norm = create_tensor(tn(LLM_TENSOR_ATTN_Q_NORM, "weight", i), {n_embd_head_k}, 0);
-+                        layer.attn_k_norm = create_tensor(tn(LLM_TENSOR_ATTN_K_NORM, "weight", i), {n_embd_head_k}, 0);
++                        layer.attn_k_norm = create_tensor(tn(LLM_TENSOR_ATTN_K_NORM, "weight", i), {n_embd_head_k}, reuse);
 +                        layer.ffn_norm    = create_tensor(tn(LLM_TENSOR_FFN_NORM,    "weight", i), {n_embd}, 0);
 +                        layer.ffn_gate    = create_tensor(tn(LLM_TENSOR_FFN_GATE,    "weight", i), {n_embd, n_ff}, 0);
 +                        layer.ffn_up      = create_tensor(tn(LLM_TENSOR_FFN_UP,      "weight", i), {n_embd, n_ff}, 0);
@@ -367,7 +372,7 @@ index 72490a89b..fa40b1fc0 100644
              case LLM_ARCH_QWEN2MOE:
                  {
                      tok_embd = create_tensor(tn(LLM_TENSOR_TOKEN_EMBD, "weight"), {n_embd, n_vocab}, 0);
-@@ -7108,6 +7217,52 @@ bool llama_model::load_tensors(llama_model_loader & ml) {
+@@ -7108,6 +7222,52 @@ bool llama_model::load_tensors(llama_model_loader & ml) {
          }
      }
  
@@ -420,11 +425,11 @@ index 72490a89b..fa40b1fc0 100644
      if (ml.no_alloc) {
          return true;
      }
-@@ -7569,6 +7724,16 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+@@ -7569,6 +7729,16 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
                  } else {
                      llama_memory_i::layer_reuse_cb reuse = nullptr;
  
-+                    if (arch == LLM_ARCH_AFM) {
++                    if (arch == LLM_ARCH_AFM || arch == LLM_ARCH_AFM_DRAFT) {
 +                        // layers >= n_layer_kv_from_start reuse the K/V of the last KV-owning layer
 +                        reuse = [&](int32_t il) {
 +                            if (il >= (int32_t) hparams.n_layer_kv_from_start) {
@@ -437,7 +442,7 @@ index 72490a89b..fa40b1fc0 100644
                      if (arch == LLM_ARCH_GEMMA3N) {
                          reuse = [&](int32_t il) {
                              if (il >= (int32_t) hparams.n_layer_kv_from_start) {
-@@ -7612,7 +7777,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
+@@ -7612,7 +7782,7 @@ llama_memory_i * llama_model::create_memory(const llama_memory_params & params,
                                  hparams.n_swa,
                                  hparams.swa_type,
                                  nullptr,
@@ -446,7 +451,7 @@ index 72490a89b..fa40b1fc0 100644
                      }
                  }
              }
-@@ -7729,6 +7894,14 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
+@@ -7729,6 +7899,14 @@ ggml_cgraph * llama_model::build_graph(const llm_graph_params & params) const {
              {
                  llm = std::make_unique<llm_build_qwen2vl>(*this, params);
              } break;
@@ -461,7 +466,7 @@ index 72490a89b..fa40b1fc0 100644
          case LLM_ARCH_QWEN2MOE:
              {
                  llm = std::make_unique<llm_build_qwen2moe>(*this, params);
-@@ -8285,6 +8458,8 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
+@@ -8285,6 +8463,8 @@ llama_rope_type llama_model_rope_type(const llama_model * model) {
          case LLM_ARCH_QWEN:
          case LLM_ARCH_QWEN2:
          case LLM_ARCH_DREAM:
@@ -522,10 +527,10 @@ index d1de16e3f..d4b1d6c39 100644
      struct ggml_tensor * output_norm_enc = nullptr;
 diff --git a/src/models/afm-draft.cpp b/src/models/afm-draft.cpp
 new file mode 100644
-index 000000000..ee1676a14
+index 000000000..abda6673f
 --- /dev/null
 +++ b/src/models/afm-draft.cpp
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,101 @@
 +#include "models.h"
 +
 +// Apple's speculative-decoding draft model for the on-device foundation model (asset ...fm_api_generic.draft, "v11-ifp-9m"),
@@ -562,24 +567,28 @@ index 000000000..ee1676a14
 +        cb(cur, "attn_norm", il);
 +        {
 +            ggml_tensor * Qcur = build_lora_mm(model.layers[il].wq, cur);
-+            ggml_tensor * Kcur = build_lora_mm(model.layers[il].wk, cur);
-+            ggml_tensor * Vcur = build_lora_mm(model.layers[il].wv, cur);
++            // layers without their own K/V (dense 3B) read the cache of the last layer that has them
++            const bool has_kv = hparams.has_kv(il);
++            ggml_tensor * Kcur = has_kv ? build_lora_mm(model.layers[il].wk, cur) : nullptr;
++            ggml_tensor * Vcur = has_kv ? build_lora_mm(model.layers[il].wv, cur) : nullptr;
 +
 +            Qcur = ggml_reshape_3d(ctx0, Qcur, n_embd_head, n_head,    n_tokens);
-+            Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
-+            Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
 +
 +            Qcur = ggml_rope_ext(ctx0, Qcur, inp_pos, nullptr, n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
-+                                 ext_factor, attn_factor, beta_fast, beta_slow);
-+            Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, nullptr, n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
 +                                 ext_factor, attn_factor, beta_fast, beta_slow);
 +
 +            // the head norm comes after RoPE: its gains differ inside rotation pairs, so the order matters
 +            Qcur = build_norm(Qcur, model.layers[il].attn_q_norm, NULL, LLM_NORM_RMS, il);
-+            Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, NULL, LLM_NORM_RMS, il);
 +            cb(Qcur, "Qcur", il);
-+            cb(Kcur, "Kcur", il);
-+            cb(Vcur, "Vcur", il);
++            if (has_kv) {
++                Kcur = ggml_reshape_3d(ctx0, Kcur, n_embd_head, n_head_kv, n_tokens);
++                Vcur = ggml_reshape_3d(ctx0, Vcur, n_embd_head, n_head_kv, n_tokens);
++                Kcur = ggml_rope_ext(ctx0, Kcur, inp_pos, nullptr, n_rot, rope_type, n_ctx_orig, freq_base, freq_scale,
++                                     ext_factor, attn_factor, beta_fast, beta_slow);
++                Kcur = build_norm(Kcur, model.layers[il].attn_k_norm, NULL, LLM_NORM_RMS, il);
++                cb(Kcur, "Kcur", il);
++                cb(Vcur, "Vcur", il);
++            }
 +
 +            cur = build_attn(inp_attn, model.layers[il].wo, NULL,
 +                             Qcur, Kcur, Vcur, nullptr, nullptr, nullptr, 1.0f/sqrtf(float(n_embd_head)), il);
@@ -625,7 +634,7 @@ index 000000000..ee1676a14
 +}
 diff --git a/src/models/afm.cpp b/src/models/afm.cpp
 new file mode 100644
-index 000000000..a7d65fab5
+index 000000000..9d21a9ae4
 --- /dev/null
 +++ b/src/models/afm.cpp
 @@ -0,0 +1,593 @@
@@ -1410,7 +1419,7 @@ index d4ff9151b..e9c4a5541 100644
  
      // LLaVA projection
 diff --git a/tools/mtmd/clip.cpp b/tools/mtmd/clip.cpp
-index 9fa5afc39..8b3c1b1dd 100644
+index 9fa5afc39..679423b6f 100644
 --- a/tools/mtmd/clip.cpp
 +++ b/tools/mtmd/clip.cpp
 @@ -849,6 +849,10 @@ static ggml_cgraph * clip_image_build_graph(clip_ctx * ctx, const clip_image_f32
@@ -1424,7 +1433,7 @@ index 9fa5afc39..8b3c1b1dd 100644
          default:
              GGML_ABORT("missing cgraph builder");
      }
-@@ -1186,6 +1190,21 @@ struct clip_model_loader {
+@@ -1186,6 +1190,24 @@ struct clip_model_loader {
                          hparams.set_limit_image_tokens(1, 62500);
                          hparams.set_warmup_n_tokens(16*16); // avoid OOM on warmup
                      } break;
@@ -1441,12 +1450,15 @@ index 9fa5afc39..8b3c1b1dd 100644
 +                            hparams.wa_layer_indexes.insert(layer);
 +                        }
 +                        hparams.image_max_pixels = 338688; // Apple's maxImagePixels (1728 patches)
++                        if (hparams.custom_image_max_tokens > 0) { // Apple's encoder is compiled for up to 5760 patches (640 tokens)
++                            hparams.image_max_pixels = hparams.custom_image_max_tokens * hparams.n_merge * hparams.n_merge * hparams.patch_size * hparams.patch_size;
++                        }
 +                        hparams.set_warmup_n_tokens(16*16);
 +                    } break;
                  case PROJECTOR_TYPE_GLM4V:
                      {
                          hparams.rope_theta = 10000.0f;
-@@ -1542,6 +1561,18 @@ struct clip_model_loader {
+@@ -1542,6 +1564,18 @@ struct clip_model_loader {
                      model.mm_1_w = get_tensor(string_format(TN_LLAVA_PROJ, 2, "weight"));  // merger.mlp.2
                      model.mm_1_b = get_tensor(string_format(TN_LLAVA_PROJ, 2, "bias"));
                  } break;
@@ -1465,7 +1477,7 @@ index 9fa5afc39..8b3c1b1dd 100644
              case PROJECTOR_TYPE_GLM4V:
                  {
                      model.projection     = get_tensor(TN_MM_PROJECTOR);
-@@ -2850,6 +2881,56 @@ bool clip_image_preprocess(struct clip_ctx * ctx, const clip_image_u8 * img, str
+@@ -2850,6 +2884,56 @@ bool clip_image_preprocess(struct clip_ctx * ctx, const clip_image_u8 * img, str
                  // res_imgs->data[0] = *res;
                  res_imgs->entries.push_back(std::move(img_f32));
              } break;
@@ -1522,7 +1534,7 @@ index 9fa5afc39..8b3c1b1dd 100644
          case PROJECTOR_TYPE_YOUTUVL:
              {
                  const int patch_size = params.patch_size;  // typically 16
-@@ -3183,6 +3264,10 @@ int clip_n_output_tokens(const struct clip_ctx * ctx, struct clip_image_f32 * im
+@@ -3183,6 +3267,10 @@ int clip_n_output_tokens(const struct clip_ctx * ctx, struct clip_image_f32 * im
              {
                  // do nothing
              } break;
@@ -1533,7 +1545,7 @@ index 9fa5afc39..8b3c1b1dd 100644
          case PROJECTOR_TYPE_LDP:
          case PROJECTOR_TYPE_LDPV2:
          case PROJECTOR_TYPE_GLM_EDGE:
-@@ -3586,6 +3671,30 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
+@@ -3586,6 +3674,30 @@ bool clip_image_batch_encode(clip_ctx * ctx, const int n_threads, const clip_ima
  
                  set_input_i32("positions", positions);
              } break;
@@ -1564,7 +1576,7 @@ index 9fa5afc39..8b3c1b1dd 100644
          case PROJECTOR_TYPE_PIXTRAL:
          case PROJECTOR_TYPE_KIMIVL:
          case PROJECTOR_TYPE_LIGHTONOCR:
-@@ -3777,6 +3886,8 @@ int clip_n_mmproj_embd(const struct clip_ctx * ctx) {
+@@ -3777,6 +3889,8 @@ int clip_n_mmproj_embd(const struct clip_ctx * ctx) {
              return ctx->model.position_embeddings->ne[0];
          case PROJECTOR_TYPE_GLM4V:
              return ctx->model.mm_ffn_down_w->ne[1];

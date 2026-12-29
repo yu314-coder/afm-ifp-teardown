@@ -84,6 +84,34 @@ llama-cli    -m afm-v11.2-ifp.gguf --jinja -st --temp 0 -p "Why is the sky blue?
 llama-server -m afm-v11.2-ifp.gguf --jinja          # OpenAI-compatible API; a system message is Apple's "instructions"
 ```
 
+### macOS 27.3
+
+macOS 27.3 repackages the model files, and the converter reads both the 27.0 and the 27.3 layout. The base models, image
+encoders and generic draft model are the same as in 27.0. What differs:
+
+- Apple retrained some adapters, among them `machine_translation`, `proofreading_review` and the 300M `safety` guard. The
+  agreement figures below were measured with the 27.0 adapters. On 27.3, whose translations also changed, the retrained
+  `machine_translation` adapter gives 150 of 200 translations identical to Apple's.
+- The translation draft model covers the whole vocabulary.
+- The 300M model's default adapter (`base.default64`) is no longer included, so it can only be converted on 27.0.
+- `adm_prompt_analyzer` belongs to a different base model and is refused by the converter.
+
+GGUFs of the main and 300M models written by earlier versions of the converter may store Apple's image and audio marker
+tokens with the wrong type, which splits them into several tokens and degrades image input. Convert the model again if
+image descriptions are poor.
+
+### The earlier dense 3B model
+
+Apple also ships an earlier, dense 3B model (`afmplus-v8.0-3b`), for which the converter writes a 1.0 GiB GGUF. It is stored
+as a disk image that has to be mounted first; run without `--asset`, the converter prints the exact command.
+
+```bash
+python3 afm2gguf/afm2gguf.py --dense --asset /tmp/afm-dense -o afm-v8-dense-3b.gguf
+llama-cli -m afm-v8-dense-3b.gguf --jinja -st --temp 0 -p "Why is the sky blue?"
+```
+
+It needs a llama.cpp built from source with the current patch; the prebuilt binaries do not support it yet. It answers coherently, but has not been compared with Apple's own output.
+
 ## Feature adapters
 
 Apple Intelligence features (summaries, proofreading, mail replies, smart replies, translation, message actions,
@@ -100,6 +128,8 @@ llama-server -m afm-v11.2-ifp.gguf --lora proofreading_review.lora.gguf
 Each adapter file carries Apple's prompts for the feature (`adapter.afm.systemInstructions`,
 `adapter.afm.promptContentTemplates`). A feature expects its instruction in the system turn, in the same
 `afm_cider_v2` format the base model uses.
+With `llama-server`, send that prompt as raw text to `/completion`; the chat endpoint adds Apple's general system prompt,
+which the adapters were not trained with.
 
 **Layout.** The (A, B) pairs follow the package manifest, which sorts layer names as strings (0, 10, 11, 1, …); the
 adapter is applied at scale 0.5; and `linear_0` is the FFN gate.
@@ -173,10 +203,14 @@ llama.cpp's `mtmd` library:
 
 ```bash
 python3 afm2gguf/afm2gguf.py --vision -o afm-v11.2-vision.gguf          # 685 MiB, projector type afm
-llama-mtmd-cli -m afm-v11.2-ifp.gguf --mmproj afm-v11.2-vision.gguf --image photo.jpg --temp 0 \
+llama-mtmd-cli -m afm-v11.2-ifp.gguf --mmproj afm-v11.2-vision.gguf --jinja --image photo.jpg --temp 0 \
   -sys "You are a helpful, concise assistant." -p "Describe this image in one sentence.
 <__media__>"
 ```
+
+`--jinja` is required: without it `llama-mtmd-cli` falls back to a generic template and drops the system turn. The default
+image size gives up to 192 tokens per image; for screenshots and other images with small details, `--image-max-tokens 640`
+(the largest size Apple's encoder is compiled for) keeps more of them. That option also needs a build from source.
 
 The encoder is a 24-layer ViT (d = 1024, 16 heads, SwiGLU 2816) with 12×12-patch window attention, full attention
 in layers 7, 15 and 23, 2D RoPE and per-head query/key norms, followed by a 3×3 patch merger to the model's
@@ -279,9 +313,9 @@ The image classifiers are adapters of the same kind as the guard (`misc_safety`:
 ```bash
 python3 afm2gguf/afm2gguf.py --pico-vision -o afm-300m-vision.gguf              # 683 MiB, projector type afm
 python3 afm2gguf/afm2gguf.py --pico-adapter misc_safety -o afm-300m-misc_safety.lora.gguf
-llama-mtmd-cli -m afm-300m-base.gguf --mmproj afm-300m-vision.gguf --lora afm-300m-default.lora.gguf \
+llama-mtmd-cli -m afm-300m-base.gguf --mmproj afm-300m-vision.gguf --lora afm-300m-default.lora.gguf --jinja \
   --image photo.jpg -p "<__media__>What is in this image?" --temp 0
-llama-mtmd-cli -m afm-300m-base.gguf --mmproj afm-300m-vision.gguf --lora afm-300m-misc_safety.lora.gguf --image photo.jpg \
+llama-mtmd-cli -m afm-300m-base.gguf --mmproj afm-300m-vision.gguf --lora afm-300m-misc_safety.lora.gguf --jinja --image photo.jpg \
   -sys "How many human people are represented in this image? Reply with only one word from 0, 1, 2." -p "<__media__>" --temp 0
 ```
 
