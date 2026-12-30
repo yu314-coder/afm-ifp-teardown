@@ -115,6 +115,24 @@ llama-cli -m afm-v8-dense-3b.gguf --jinja -st --temp 0 -p "Why is the sky blue?"
 It needs release v1.9.0 or a build from source with the current patch. It answers coherently, but has not been compared with
 Apple's own output.
 
+**Its feature adapters.** 14 Apple Intelligence features have a rank-16 or rank-32 LoRA adapter for this model.
+`--list-adapters` shows them as "dense 3B"; converting one does not need the disk image.
+
+```bash
+python3 afm2gguf/afm2gguf.py --dense-adapter proofreading_review -o proofreading_review.dense.lora.gguf
+llama-completion -m afm-v8-dense-3b.gguf --lora proofreading_review.dense.lora.gguf -no-cnv --temp 0 -e \
+  -p "<turn_start> system\nProofread this text:<turn_end><turn_start> user\nTheir going home.<turn_end><turn_start> assistant\n"
+```
+
+Each file carries Apple's prompt templates (`adapter.afm.promptTemplates`, with the special tokens in
+`adapter.afm.special_tokens_map`); send the filled-in template as raw text. The (A, B) pairs are in numeric layer order,
+the last 21 layers have no K/V pairs, and Apple's Neural Engine program applies every adapter at scale 0.5.
+
+These adapters are not verified against Apple's output from this model. Run with Apple's templates or close to them, 10
+of the 14 did their task on a few examples each (proofreading, urgency, tags, mail replies, polls, business cards, events,
+recipes, reminders, summaries). `photos_memories_asset_curation_outlier` missed both outliers in the one example tried, and
+`photos_library_understanding_mm`, which needs images, is untested.
+
 ## Feature adapters
 
 Apple Intelligence features (summaries, proofreading, mail replies, smart replies, translation, message actions,

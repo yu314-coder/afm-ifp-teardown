@@ -15,6 +15,7 @@ usage: python3 afm2gguf.py -o afm-v11.2-ifp.gguf [--asset DIR] [--tokenizer FILE
        python3 afm2gguf.py --draft -o afm-v11.2-draft.gguf   (the speculative-decoding draft model, arch afm-draft)
        python3 afm2gguf.py --vision -o afm-v11.2-vision.gguf   (the image encoder, for llama-mtmd-cli --mmproj ... --jinja)
        python3 afm2gguf.py --dense --asset MOUNTED_DMG -o afm-v8-dense-3b.gguf   (the earlier dense 3B model, arch afm-draft)
+       python3 afm2gguf.py --dense-adapter mail_reply -o mail_reply.dense.lora.gguf   (a feature adapter of the dense 3B)
        python3 afm2gguf.py --pico -o afm-300m-base.gguf     (the 300M base model, arch afm-draft)
        python3 afm2gguf.py --pico-adapter safety -o afm-300m-safety.lora.gguf   (a 300M adapter, e.g. the safety guard)
 """
@@ -1115,6 +1116,43 @@ def write_dense(root, tok, out):
         assert arr.shape == tuple(shp), (name, arr.shape, shp); w.write_tensor_data(arr)
     w.close(); log(f'wrote {out} ({os.path.getsize(out)/2**30:.2f} GiB)')
 
+DENSE_ADAPTER_SUFFIX = '.generic'
+DENSE_LORA = (('attn_q', B_D, B_D), ('attn_k', B_D, B_NKV*HD), ('attn_v', B_D, B_NKV*HD), ('attn_output', B_D, B_D),
+              ('ffn_gate', B_D, B_FF), ('ffn_up', B_D, B_FF), ('ffn_down', B_FF, B_D))
+
+def dense_adapters():
+    out = {}
+    for a in sorted(glob.glob(f'{ASSETS}/*.asset')):
+        try: d = plistlib.load(open(f'{a}/Info.plist', 'rb'))
+        except Exception: continue
+        spec = (d.get('MobileAssetProperties') or {}).get('AssetSpecifier', d.get('AssetSpecifier')) or ''
+        f, m = f'{a}/AssetData/lora.part.bin', f'{a}/AssetData/metadata.json'
+        if spec.startswith(ADAPTER_PREFIX) and spec.endswith(DENSE_ADAPTER_SUFFIX) and os.path.exists(f) and os.path.exists(m):
+            out[spec[len(ADAPTER_PREFIX):-len(DENSE_ADAPTER_SUFFIX)]] = (f, json.load(open(m)))
+    return out
+
+def write_dense_adapter(name, out):
+    """A feature adapter of the dense 3B: a Core ML blob file with one (A [r, in], B [out, r]) pair per projection, in the
+    order the Neural Engine program runs them: layer by layer, the last 21 without K/V. The program multiplies every B by 0.5."""
+    ads = dense_adapters()
+    if name not in ads: sys.exit(f'error: dense adapter {name!r} not found; available: {", ".join(sorted(ads))}')
+    path, meta = ads[name]; r = int(meta['rank']); d = np.memmap(path, np.uint8, 'r'); o = 64; T = []
+    for _ in range(struct.unpack_from('<I', d[:4].tobytes())[0]):
+        magic, ty, size, off = struct.unpack_from('<IIQQ', d[o:o+24].tobytes())
+        if magic != 0xdeadbeef or ty != 1 or off+size > d.size: sys.exit('error: dense adapter file check failed')
+        T.append(np.frombuffer(d[off:off+size].tobytes(), '<f2')); o = (off+size+63) & ~63
+    want = [(L, *x) for L in range(B_L) for x in DENSE_LORA if L < B_KV or x[0] not in ('attn_k', 'attn_v')]
+    if len(T) != 2*len(want) or any(A.size != r*a or B.size != r*b for (_, _, a, b), A, B in zip(want, T[::2], T[1::2])): sys.exit('error: dense adapter layout check failed')
+    w = gguf.GGUFWriter(out, 'afm-draft')
+    w.add_string('general.type', 'adapter'); w.add_string('adapter.type', 'lora'); w.add_float32('adapter.lora.alpha', r/2)
+    w.add_string('adapter.afm.name', name)
+    for key in ('promptTemplates', 'special_tokens_map'):
+        if meta.get(key): w.add_string('adapter.afm.'+key, json.dumps(meta[key], ensure_ascii=False))
+    for (L, nm, a, b), A, B in zip(want, T[::2], T[1::2]):
+        w.add_tensor(f'blk.{L}.{nm}.weight.lora_a', A.reshape(r, a)); w.add_tensor(f'blk.{L}.{nm}.weight.lora_b', B.reshape(b, r))
+    w.write_header_to_file(); w.write_kv_data_to_file(); w.write_tensors_to_file(); w.close()
+    log(f'dense adapter {name}: rank {r}, {len(want)} LoRA pairs; wrote {out}: use with  llama-completion -m afm-v8-dense-3b.gguf --lora {os.path.basename(out)}')
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[1])
     ap.add_argument('-o', '--out'); ap.add_argument('--asset'); ap.add_argument('--tokenizer')
@@ -1128,14 +1166,17 @@ def main():
     ap.add_argument('--pico-vision', action='store_true', help="write the 300M model's image encoder (instruct_300m.image_tokenizer) as a projector instead")
     ap.add_argument('--pico-adapter', help='write this 300M adapter (e.g. safety, mm_guard, base.default64) as a llama.cpp LoRA GGUF')
     ap.add_argument('--dense', action='store_true', help="write Apple's earlier dense 3B (afmplus-v8.0-3b) instead (arch afm-draft); needs its cryptex mounted, see --asset")
+    ap.add_argument('--dense-adapter', metavar='FEATURE', help='write this feature adapter of the dense 3B as a llama.cpp LoRA GGUF')
     a = ap.parse_args(); t0 = time.time()
     if a.list_adapters:
         for n, (p_, _) in sorted(adapters().items()): print(f'{n:44s} ifp{re.search(r"lora_i(\d)_", p_).group(1)}')
         for n, (_, _, r) in sorted(pico_adapters().items()): print(f'{n:44s} 300M, rank {r}  (--pico-adapter)')
+        for n, (_, m_) in sorted(dense_adapters().items()): print(f'{n:44s} dense 3B, rank {m_["rank"]}  (--dense-adapter)')
         return
     if not a.out: ap.error('-o/--out is required')
     if a.adapter: return write_adapter(a.adapter, a.out)
     if a.pico_adapter: return write_pico_adapter(a.pico_adapter, a.out)
+    if a.dense_adapter: return write_dense_adapter(a.dense_adapter, a.out)
     if a.vision: return write_vision(a.out)
     if a.pico_vision: return write_vision(a.out, small=True)
     if a.pico:
