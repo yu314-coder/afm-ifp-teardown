@@ -495,7 +495,7 @@ images (see [macOS 27.3](#macos-273)).
 | `paper/afm_teardown.pdf` | The technical report |
 | `disclosure/` | Correspondence with Apple about this work |
 
-Research notes and scripts from the earlier exploratory phase remain in the git history; commit `e9a59b2` is the
+Research notes and scripts from the earlier exploratory phase remain in the git history; commit `b3597ce` is the
 last one that contains them.
 
 ## Responsible use
