@@ -24,6 +24,7 @@ The full technical report is in [`paper/afm_teardown.pdf`](paper/afm_teardown.pd
 - [Draft model and speculative decoding](#draft-model-and-speculative-decoding)
 - [Image encoder](#image-encoder)
 - [The 300M base model](#the-300m-base-model)
+- [Speech](#speech)
 - [Fidelity](#fidelity)
 - [Runtime options](#runtime-options)
 - [Repository layout](#repository-layout)
@@ -44,6 +45,7 @@ The full technical report is in [`paper/afm_teardown.pdf`](paper/afm_teardown.pd
 | 300M base model | `afmplus-v11.0-pico`: perplexity 21–31 on plain English with its default adapter; coherent chat answers |
 | Safety guard | Apple's 300M safety classifier and 11 other task adapters as LoRAs; with Apple's policy table the guard predicts the public API's guardrail decision on 95 of 100 prompts |
 | 300M image encoder | Cosine 0.990–0.999 per token against Apple's encoder on photos; the people counter is correct on 10 of 10 photos |
+| Speech | Text-to-speech and dictation with Apple's speech adapters, macOS only; checked by transcribing the speech back, not against Apple's own output |
 | Speed (M4, Metal) | About 150 tokens/s prompt processing, 12–21 tokens/s generation |
 
 ## Quick start
@@ -110,7 +112,8 @@ python3 afm2gguf/afm2gguf.py --dense --asset /tmp/afm-dense -o afm-v8-dense-3b.g
 llama-cli -m afm-v8-dense-3b.gguf --jinja -st --temp 0 -p "Why is the sky blue?"
 ```
 
-It needs a llama.cpp built from source with the current patch; the prebuilt binaries do not support it yet. It answers coherently, but has not been compared with Apple's own output.
+It needs release v1.9.0 or a build from source with the current patch. It answers coherently, but has not been compared with
+Apple's own output.
 
 ## Feature adapters
 
@@ -210,7 +213,7 @@ llama-mtmd-cli -m afm-v11.2-ifp.gguf --mmproj afm-v11.2-vision.gguf --jinja --im
 
 `--jinja` is required: without it `llama-mtmd-cli` falls back to a generic template and drops the system turn. The default
 image size gives up to 192 tokens per image; for screenshots and other images with small details, `--image-max-tokens 640`
-(the largest size Apple's encoder is compiled for) keeps more of them. That option also needs a build from source.
+(the largest size Apple's encoder is compiled for) keeps more of them (release v1.9.0 or later).
 
 The encoder is a 24-layer ViT (d = 1024, 16 heads, SwiGLU 2816) with 12×12-patch window attention, full attention
 in layers 7, 15 and 23, 2D RoPE and per-head query/key norms, followed by a 3×3 patch merger to the model's
@@ -334,6 +337,33 @@ projector agrees at 0.98–0.99 from the image files. Two properties of the Neur
   over the channels (channel *c* is entry ⌊c/16⌋ of unit *c* mod 16). Read sequentially, every gain and bias lands
   on the wrong channel, and agreement with Apple's encoder is 0.68–0.87.
 
+## Speech
+
+Two of Apple's adapters turn the 3B model into a speech model: `voice` (and `voice2`) for text-to-speech, and
+`asr_natural_dictation_speech` for dictation. The tools in `speech/` run both on a Mac. They need Xcode's command line tools and
+llama.cpp built from source with the patch in this repository.
+
+```bash
+python3 afm2gguf/afm2gguf.py --adapter voice -o voice.lora.gguf
+python3 afm2gguf/afm2gguf.py --adapter asr_natural_dictation_speech -o dictation.lora.gguf
+speech/build.sh /path/to/llama.cpp
+python3 speech/afm_speech.py voices                    # US, British, Australian, Irish, Indian and South African English
+python3 speech/afm_speech.py say "The meeting has moved to Thursday." --voice nora -m afm-v11.2-ifp.gguf --lora voice.lora.gguf -o out.wav
+python3 speech/afm_speech.py transcribe out.wav -m afm-v11.2-ifp.gguf --lora dictation.lora.gguf
+```
+
+**How it works.** For text-to-speech the model writes audio tokens, 12.5 per second of sound, from 64,000 audio entries stored
+directly before the text embedding; they serve both as input embeddings and as the readout. For dictation it reads 8 audio
+embeddings per 0.64 s of sound, interleaved with the text it writes. The last step of speech and the first step of dictation
+(sound from tokens, embeddings from sound) use the decoder and encoder that macOS ships, so these tools run only on a Mac. The model's
+tokens are reproducible; the decoder adds randomness, so two runs give slightly different sound.
+
+**Limits.** There is no reference for either direction: speech was checked only by transcribing it back with the dictation
+adapter. Over 8 sentences and 8 voices, 2 of 119 words differed with `voice` and 4 of 119 with `voice2`. On 8 synthetic clips,
+dictation itself differed from the text in 6 of 79 words, 4 of them numbers written as digits. It occasionally drops the last
+word, and it was not tested on recordings of real people. The tools were tested on macOS 27.3 only, on a Mac with System
+Integrity Protection off.
+
 ## Fidelity
 
 ### Method
@@ -450,7 +480,8 @@ The `afm` architecture reads these environment variables. The defaults reproduce
 | `AFM_ROUTER_GPU=1` | Evaluate the router on the GPU. |
 | `AFM_MM_F16=1` | Round every matmul output to fp16. |
 
-GGUFs written by earlier versions of the converter remain compatible; nothing needs to be re-converted.
+GGUFs written by earlier versions of the converter still load. Convert the main and 300M models again if you use them with
+images (see [macOS 27.3](#macos-273)).
 
 ## Repository layout
 
@@ -458,6 +489,7 @@ GGUFs written by earlier versions of the converter remain compatible; nothing ne
 |---|---|
 | `afm2gguf/afm2gguf.py` | Standalone converter (NumPy and gguf-py) that reads only the local assets. Writes the base model, the feature adapters, the draft model (`--draft`), the image encoder (`--vision`), and the 300M base model, its image encoder and its adapters (`--pico`, `--pico-vision`, `--pico-adapter`) |
 | `llama.cpp-patch/` | The llama.cpp side of the project as a single patch against upstream (base commit in `BASE_COMMIT`): the `afm` architecture (graph, KV sharing, Apple's expert schedule, exact speculative verify batches, int8 KV emulation, Metal kernels), the `afm-draft` architecture, the `afm` image projector for `mtmd`, and the `llama-afm-logits` evaluation tool |
+| `speech/` | Text-to-speech and dictation on a Mac (`afm_speech.py`, built with `build.sh`) |
 | `tools/afm300m_classify.py` | Runs a 300M task adapter, such as the safety guard, with Apple's instruction from its metadata |
 | `.github/workflows/build.yml` | Builds the Windows, Linux and macOS binaries from upstream llama.cpp and the patch |
 | `paper/afm_teardown.pdf` | The technical report |

@@ -256,6 +256,7 @@ def embedding(odix):
     assert best and best[0] < 0.6, 'embedding scale array not found (row-norm consistency check failed)'
     S = np.frombuffer(np.asarray(d[best[1]:best[1]+2*V]).tobytes(), '<f2')
     log(f'embedding: codes @{text:#x}, scales @{best[1]:#x}, row-norm cv {best[0]:.3f}')
+    embedding.at = text, best[1]                                             # used by speech/afm_speech.py
     return b, S
 
 def pack_q4_0_rows(b, S, r0, r1):

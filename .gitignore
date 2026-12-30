@@ -40,3 +40,6 @@ paper/*.tex
 disclosure/FORUMS_POST.md
 disclosure/DRIVE_FOLDER_MANIFEST.md
 disclosure/build_drive_folder.sh
+
+# built speech tools
+speech/build/
